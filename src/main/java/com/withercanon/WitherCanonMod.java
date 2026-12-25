@@ -40,8 +40,8 @@ public class WitherCanonMod implements ModInitializer {
         final double groundY;
         final int power;
         final boolean stackMode;
-        final int totalRings;
-        int currentRing;
+        final int totalWaves;
+        int currentWave;
         int tickCounter;
 
         OrbitalStrikeTask(ServerLevel level, double targetX, double targetZ, double groundY, int power, boolean stackMode) {
@@ -51,19 +51,18 @@ public class WitherCanonMod implements ModInitializer {
             this.groundY = groundY;
             this.power = power;
             this.stackMode = stackMode;
-            this.totalRings = 2 + power;
-            this.currentRing = 0;
+            this.totalWaves = stackMode ? (3 + power / 2) : Math.max(1, (power + 3) / 4);
+            this.currentWave = 0;
             this.tickCounter = 0;
         }
     }
 
     private static final List<OrbitalStrikeTask> ACTIVE_STRIKES = new ArrayList<>();
-    private static final List<WitherSkull> GUIDED_SKULLS = new ArrayList<>();
 
     @Override
     public void onInitialize() {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
-            dispatcher.register(Commands.literal("withercanon")
+            dispatcher.register(Commands.literal("withercannon")
                     .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
                     .then(Commands.argument("staerke", IntegerArgumentType.integer(1, 20))
                             .executes(ctx -> {
@@ -164,24 +163,13 @@ public class WitherCanonMod implements ModInitializer {
             Iterator<OrbitalStrikeTask> it = ACTIVE_STRIKES.iterator();
             while (it.hasNext()) {
                 OrbitalStrikeTask task = it.next();
-                if (task.tickCounter++ % 2 == 0) {
-                    spawnRingWave(task);
-                    task.currentRing++;
-                    if (task.currentRing >= task.totalRings) {
+                if (task.tickCounter++ % 3 == 0) {
+                    spawnNukeGridWave(task);
+                    task.currentWave++;
+                    if (task.currentWave >= task.totalWaves) {
                         it.remove();
                     }
                 }
-            }
-
-            Iterator<WitherSkull> skullIt = GUIDED_SKULLS.iterator();
-            while (skullIt.hasNext()) {
-                WitherSkull skull = skullIt.next();
-                if (!skull.isAlive() || skull.isRemoved()) {
-                    skullIt.remove();
-                    continue;
-                }
-                skull.setDeltaMovement(0.0, -3.8, 0.0);
-                skull.hurtMarked = true;
             }
         });
     }
@@ -205,43 +193,53 @@ public class WitherCanonMod implements ModInitializer {
     }
 
     private static void triggerStrike(ServerLevel level, double x, double groundY, double z, int power, boolean stackMode) {
-        level.playSound(null, x, groundY + 15.0, z, SoundEvents.WITHER_SPAWN, SoundSource.HOSTILE, 4.0f, 0.7f);
+        level.playSound(null, x, groundY + 35.0, z, SoundEvents.WITHER_SPAWN, SoundSource.HOSTILE, 4.0f, 0.7f);
         ACTIVE_STRIKES.add(new OrbitalStrikeTask(level, x, z, groundY, power, stackMode));
     }
 
-    private static void spawnRingWave(OrbitalStrikeTask task) {
+    private static void spawnNukeGridWave(OrbitalStrikeTask task) {
         ServerLevel level = task.level;
-        double ringBaseY = Math.min(level.getMaxY() - 10, task.groundY + 14.0 + (task.currentRing * 2.5));
-        int layers = task.stackMode ? 4 : 1;
+        // 32 bis 50 Blöcke über dem Boden (wie im WMC-Video bei 4:17)
+        double baseSpawnY = Math.min(level.getMaxY() - 25, task.groundY + 32.0 + (task.currentWave * 3.5));
 
-        for (int layer = 0; layer < layers; layer++) {
-            double spawnY = Math.min(level.getMaxY() - 5, ringBaseY + (layer * 3.5));
-
-            if (task.currentRing == 0) {
-                spawnSingleSkull(level, task.targetX, spawnY, task.targetZ);
-                continue;
+        if (task.stackMode) {
+            // Stab-Modus: Kompaktes 3x3 Raster in mehreren Lagen übereinander
+            int layers = 3;
+            double spacing = 2.2;
+            for (int layer = 0; layer < layers; layer++) {
+                double y = Math.min(level.getMaxY() - 5, baseSpawnY + layer * 4.0);
+                for (int gx = -1; gx <= 1; gx++) {
+                    for (int gz = -1; gz <= 1; gz++) {
+                        double dist = Math.hypot(gx, gz);
+                        spawnNormalSkull(level, task.targetX + gx * spacing, y + dist * 2.0, task.targetZ + gz * spacing);
+                    }
+                }
             }
+            return;
+        }
 
-            double ringRadius = task.currentRing * 2.0;
-            int skullsInRing = Math.max(6, (int) Math.round((2.0 * Math.PI * ringRadius) / 1.9));
+        // Normal-Modus: Symmetrisches Nuke-Raster (Stufe 1 = 5x5 = 25 Skulls, bis Stufe 20 = 15x15)
+        int halfGrid = 2 + (task.power / 3);
+        double spacing = 2.4;
 
-            for (int i = 0; i < skullsInRing; i++) {
-                double angle = (2.0 * Math.PI * i) / skullsInRing;
-                double sx = task.targetX + Math.cos(angle) * ringRadius;
-                double sz = task.targetZ + Math.sin(angle) * ringRadius;
-                spawnSingleSkull(level, sx, spawnY, sz);
+        for (int gx = -halfGrid; gx <= halfGrid; gx++) {
+            for (int gz = -halfGrid; gz <= halfGrid; gz++) {
+                double dist = Math.hypot(gx, gz);
+                // Mitte liegt am tiefsten (~32 Blöcke über dem Boden), äußere Punkte bis ~50 Blöcke hoch
+                double y = Math.min(level.getMaxY() - 5, baseSpawnY + (dist * 2.2));
+                spawnNormalSkull(level, task.targetX + gx * spacing, y, task.targetZ + gz * spacing);
             }
         }
     }
 
-    private static void spawnSingleSkull(ServerLevel level, double x, double y, double z) {
+    private static void spawnNormalSkull(ServerLevel level, double x, double y, double z) {
         WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, level);
         skull.setPos(x, y, z);
         skull.setXRot(90.0f);
         skull.setYRot(0.0f);
-        skull.setDeltaMovement(0.0, -3.8, 0.0);
+        // Natürliche Flugbahn ohne Tick-Sperre, mit sauberem Start-Impuls senkrecht nach unten
+        skull.setDeltaMovement(0.0, -2.6, 0.0);
         skull.setDangerous(true);
         level.addFreshEntity(skull);
-        GUIDED_SKULLS.add(skull);
     }
 }
