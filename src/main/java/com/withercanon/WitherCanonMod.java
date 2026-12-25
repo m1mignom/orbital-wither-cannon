@@ -199,7 +199,7 @@ public class WitherCanonMod implements ModInitializer {
 
             WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, level);
             skull.setPos(sx, spawnY + random.nextDouble() * 12.0, sz);
-            skull.assignDirectionalMovement(downDir, 2.4 + power * 0.25);
+            2. skull.setDeltaMovement(downDir.scale(2.4 + power * 0.25));
             skull.setDangerous(power >= 2 || random.nextBoolean());
             level.addFreshEntity(skull);
         }
