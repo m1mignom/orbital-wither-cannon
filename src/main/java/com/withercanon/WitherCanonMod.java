@@ -12,7 +12,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.EntityType;
@@ -158,43 +157,44 @@ public class WitherCanonMod implements ModInitializer {
     }
 
     private static void triggerStrike(ServerLevel level, double targetX, double groundY, double targetZ, int power, boolean multiLayer) {
-        RandomSource random = level.getRandom();
         int layers = multiLayer ? 3 : 1;
-        int skullsPerLayer = 15 + (power * 8);
+        // Quadrat-Größe: Stufe 1 = 5x5 Quadrat (25 Skulls), steigt bis Level 50 auf 21x21 Quadrat
+        int halfGrid = 2 + (power / 6);
         double spawnY = Math.min(level.getMaxY() - 25, groundY + 38.0);
 
-        // TNT-Zündladung direkt über dem gebündelten Skull-Paket (wie im WMC-Video bei 4:10)
-        PrimedTnt tnt = new PrimedTnt(level, targetX, spawnY + 2.5, targetZ, null);
+        // TNT-Zündladung direkt über dem Quadrat-Paket
+        PrimedTnt tnt = new PrimedTnt(level, targetX, spawnY + 3.0, targetZ, null);
         tnt.setFuse(0);
         level.addFreshEntity(tnt);
 
-        // Wächst mit Level 1 bis 50 von einem engen Strahl bis zum riesigen Nuke-Fächer
-        double spreadAngle = 0.08 + (power * 0.015);
+        // Startet als enges Quadrat (0.45 Blöcke Abstand) und fächert gleichmäßig zu einem großen Quadrat auf
+        double startSpacing = 0.45;
+        double spreadSpeed = 0.14 + (power * 0.012);
 
         for (int layer = 0; layer < layers; layer++) {
             double layerY = Math.min(level.getMaxY() - 5, spawnY + (layer * 3.5));
 
-            for (int i = 0; i < skullsPerLayer; i++) {
-                // Starten eng gebündelt zusammen (wie im Video), fächern durch ihren eigenen Winkel sauber auf!
-                double angle = random.nextDouble() * Math.PI * 2.0;
-                double radial = Math.sqrt(random.nextDouble()) * spreadAngle;
+            for (int gx = -halfGrid; gx <= halfGrid; gx++) {
+                for (int gz = -halfGrid; gz <= halfGrid; gz++) {
+                    double sx = targetX + (gx * startSpacing);
+                    double sz = targetZ + (gz * startSpacing);
+                    double dist = Math.max(Math.abs(gx), Math.abs(gz));
+                    // Mitte am tiefsten, äußerer Quadratrand leicht höher
+                    double sy = layerY + (dist * 0.45);
 
-                double sx = targetX + Math.cos(angle) * 0.6;
-                double sz = targetZ + Math.sin(angle) * 0.6;
-                double sy = layerY + (random.nextDouble() - 0.5) * 0.8;
+                    double vx = gx * spreadSpeed;
+                    double vz = gz * spreadSpeed;
+                    double vy = -4.5;
 
-                double vx = Math.cos(angle) * radial;
-                double vz = Math.sin(angle) * radial;
-                double vy = -4.5 - (random.nextDouble() * 0.3);
-
-                WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, level);
-                skull.setPos(sx, sy, sz);
-                skull.setXRot(90.0f);
-                skull.setYRot(0.0f);
-                skull.setDeltaMovement(vx, vy, vz);
-                skull.setDangerous(true);
-                level.addFreshEntity(skull);
-                TRACKED_SKULLS.add(new TrackedSkull(skull, vx, vy, vz));
+                    WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, level);
+                    skull.setPos(sx, sy, sz);
+                    skull.setXRot(90.0f);
+                    skull.setYRot(0.0f);
+                    skull.setDeltaMovement(vx, vy, vz);
+                    skull.setDangerous(true);
+                    level.addFreshEntity(skull);
+                    TRACKED_SKULLS.add(new TrackedSkull(skull, vx, vy, vz));
+                }
             }
         }
     }
