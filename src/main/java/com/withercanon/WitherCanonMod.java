@@ -1,6 +1,7 @@
 package com.withercanon;
 
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
@@ -22,29 +23,34 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 
 public class WitherCanonMod implements ModInitializer {
     private static class OrbitalStrikeTask {
         final ServerLevel level;
         final double targetX;
         final double targetZ;
+        final double groundY;
         final int power;
+        final boolean stackMode;
         final int totalRings;
         int currentRing;
         int tickCounter;
 
-        OrbitalStrikeTask(ServerLevel level, double targetX, double targetZ, int power) {
+        OrbitalStrikeTask(ServerLevel level, double targetX, double targetZ, double groundY, int power, boolean stackMode) {
             this.level = level;
             this.targetX = targetX;
             this.targetZ = targetZ;
+            this.groundY = groundY;
             this.power = power;
-            // Stufe 1 = 3 Ringe (1 Zentrum + 6 + 12 = 19 Skulls), bis Stufe 10 = 12 Ringe
+            this.stackMode = stackMode;
             this.totalRings = 2 + power;
             this.currentRing = 0;
             this.tickCounter = 0;
@@ -52,17 +58,18 @@ public class WitherCanonMod implements ModInitializer {
     }
 
     private static final List<OrbitalStrikeTask> ACTIVE_STRIKES = new ArrayList<>();
+    private static final List<WitherSkull> GUIDED_SKULLS = new ArrayList<>();
 
     @Override
     public void onInitialize() {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
             dispatcher.register(Commands.literal("withercanon")
                     .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
-                    .then(Commands.argument("staerke", IntegerArgumentType.integer(1, 10))
+                    .then(Commands.argument("staerke", IntegerArgumentType.integer(1, 20))
                             .executes(ctx -> {
                                 ServerPlayer player = ctx.getSource().getPlayerOrException();
                                 int power = IntegerArgumentType.getInteger(ctx, "staerke");
-                                giveOrbitalRod(player, power);
+                                giveOrbitalRod(player, power, false);
                                 return 1;
                             })
                             .then(Commands.argument("x", IntegerArgumentType.integer())
@@ -72,18 +79,51 @@ public class WitherCanonMod implements ModInitializer {
                                                 int power = IntegerArgumentType.getInteger(ctx, "staerke");
                                                 int x = IntegerArgumentType.getInteger(ctx, "x");
                                                 int z = IntegerArgumentType.getInteger(ctx, "z");
-                                                triggerStrike(level, x + 0.5, z + 0.5, power);
+                                                double groundY = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
+                                                triggerStrike(level, x + 0.5, groundY, z + 0.5, power, false);
                                                 ctx.getSource().sendSuccess(() -> Component.literal(
-                                                        "§4[Orbital Wither Cannon] §cStärke " + power + " auf X=" + x + ", Z=" + z + " abgefeuert!"
+                                                        "§4[Orbital Wither Cannon] §cStärke " + power + " (Normal) auf X=" + x + ", Z=" + z + "!"
                                                 ), true);
                                                 return 1;
                                             })
                                     )
                             )
+                            .then(Commands.argument("modus", StringArgumentType.word())
+                                    .suggests((ctx, builder) -> {
+                                        builder.suggest("normal");
+                                        builder.suggest("stab");
+                                        return builder.buildFuture();
+                                    })
+                                    .executes(ctx -> {
+                                        ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                        int power = IntegerArgumentType.getInteger(ctx, "staerke");
+                                        String mode = StringArgumentType.getString(ctx, "modus").toLowerCase(Locale.ROOT);
+                                        boolean stackMode = mode.equals("stab") || mode.equals("stack");
+                                        giveOrbitalRod(player, power, stackMode);
+                                        return 1;
+                                    })
+                                    .then(Commands.argument("x", IntegerArgumentType.integer())
+                                            .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                    .executes(ctx -> {
+                                                        ServerLevel level = ctx.getSource().getLevel();
+                                                        int power = IntegerArgumentType.getInteger(ctx, "staerke");
+                                                        String mode = StringArgumentType.getString(ctx, "modus").toLowerCase(Locale.ROOT);
+                                                        boolean stackMode = mode.equals("stab") || mode.equals("stack");
+                                                        int x = IntegerArgumentType.getInteger(ctx, "x");
+                                                        int z = IntegerArgumentType.getInteger(ctx, "z");
+                                                        double groundY = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
+                                                        triggerStrike(level, x + 0.5, groundY, z + 0.5, power, stackMode);
+                                                        ctx.getSource().sendSuccess(() -> Component.literal(
+                                                                "§4[Orbital Wither Cannon] §cStärke " + power + " (" + (stackMode ? "Stab" : "Normal") + ") auf X=" + x + ", Z=" + z + "!"
+                                                        ), true);
+                                                        return 1;
+                                                    })
+                                            )
+                                    )
+                            )
                     )
             );
         });
-
         UseItemCallback.EVENT.register((player, world, hand) -> {
             ItemStack stack = player.getItemInHand(hand);
             if (!stack.is(Items.FISHING_ROD)) {
@@ -96,7 +136,9 @@ public class WitherCanonMod implements ModInitializer {
             }
 
             if (!world.isClientSide() && player instanceof ServerPlayer serverPlayer && world instanceof ServerLevel serverLevel) {
-                int power = customData.copyTag().getIntOr("WitherCanonPower", 1);
+                CompoundTag tag = customData.copyTag();
+                int power = tag.getIntOr("WitherCanonPower", 1);
+                boolean stackMode = tag.getBooleanOr("WitherCanonStack", false);
 
                 Vec3 eyePos = serverPlayer.getEyePosition(1.0f);
                 Vec3 endPos = eyePos.add(serverPlayer.getLookAngle().scale(250.0));
@@ -109,9 +151,9 @@ public class WitherCanonMod implements ModInitializer {
                         ? EquipmentSlot.MAINHAND : EquipmentSlot.OFFHAND;
                 stack.hurtAndBreak(1, serverPlayer, slot);
 
-                triggerStrike(serverLevel, target.x, target.z, power);
+                triggerStrike(serverLevel, target.x, target.y, target.z, power, stackMode);
                 serverPlayer.sendSystemMessage(Component.literal(
-                        "§4[Orbital Wither Cannon] §cStärke " + power + " ausgelöst bei X=" + (int) target.x + ", Z=" + (int) target.z + "!"
+                        "§4[Orbital Wither Cannon] §cStärke " + power + " (" + (stackMode ? "Stab" : "Normal") + ") bei X=" + (int) target.x + ", Z=" + (int) target.z + "!"
                 ));
             }
 
@@ -122,7 +164,7 @@ public class WitherCanonMod implements ModInitializer {
             Iterator<OrbitalStrikeTask> it = ACTIVE_STRIKES.iterator();
             while (it.hasNext()) {
                 OrbitalStrikeTask task = it.next();
-                if (task.tickCounter++ % 3 == 0) {
+                if (task.tickCounter++ % 2 == 0) {
                     spawnRingWave(task);
                     task.currentRing++;
                     if (task.currentRing >= task.totalRings) {
@@ -130,62 +172,76 @@ public class WitherCanonMod implements ModInitializer {
                     }
                 }
             }
+
+            Iterator<WitherSkull> skullIt = GUIDED_SKULLS.iterator();
+            while (skullIt.hasNext()) {
+                WitherSkull skull = skullIt.next();
+                if (!skull.isAlive() || skull.isRemoved()) {
+                    skullIt.remove();
+                    continue;
+                }
+                skull.setDeltaMovement(0.0, -3.8, 0.0);
+                skull.hurtMarked = true;
+            }
         });
     }
 
-    private static void giveOrbitalRod(ServerPlayer player, int power) {
+    private static void giveOrbitalRod(ServerPlayer player, int power, boolean stackMode) {
         ItemStack rod = new ItemStack(Items.FISHING_ROD);
         rod.set(DataComponents.MAX_DAMAGE, 64);
         rod.set(DataComponents.DAMAGE, 63);
-        rod.set(DataComponents.CUSTOM_NAME, Component.literal("§fAngel §7[Stärke " + power + "]"));
+        String modeLabel = stackMode ? "Stab" : "Normal";
+        rod.set(DataComponents.CUSTOM_NAME, Component.literal("§fAngel §7[Stärke " + power + " | " + modeLabel + "]"));
 
         CompoundTag tag = new CompoundTag();
         tag.putInt("WitherCanonPower", power);
+        tag.putBoolean("WitherCanonStack", stackMode);
         rod.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
 
         player.getInventory().add(rod);
         player.sendSystemMessage(Component.literal(
-                "§aOrbital-Angel (Stärke " + power + ", 1 HP) erhalten!"
+                "§aOrbital-Angel (Stärke " + power + ", " + modeLabel + ", 1 HP) erhalten!"
         ));
     }
 
-    private static void triggerStrike(ServerLevel level, double x, double z, int power) {
-        level.playSound(null, x, level.getMaxY() - 10, z, SoundEvents.WITHER_SPAWN, SoundSource.HOSTILE, 4.0f, 0.7f);
-        ACTIVE_STRIKES.add(new OrbitalStrikeTask(level, x, z, power));
+    private static void triggerStrike(ServerLevel level, double x, double groundY, double z, int power, boolean stackMode) {
+        level.playSound(null, x, groundY + 15.0, z, SoundEvents.WITHER_SPAWN, SoundSource.HOSTILE, 4.0f, 0.7f);
+        ACTIVE_STRIKES.add(new OrbitalStrikeTask(level, x, z, groundY, power, stackMode));
     }
 
     private static void spawnRingWave(OrbitalStrikeTask task) {
         ServerLevel level = task.level;
-        // Mitte spawnt am tiefsten, jeder äußere Ring +6 Blöcke höher -> Kegel-Form + zeitversetzter Einschlag ohne Ablenkung
-        double baseSpawnY = Math.min(level.getMaxY() - 80, 185);
-        double ringY = Math.min(level.getMaxY() - 5, baseSpawnY + (task.currentRing * 6.0));
-        Vec3 straightDown = new Vec3(0.0, -3.8, 0.0);
+        double ringBaseY = Math.min(level.getMaxY() - 10, task.groundY + 14.0 + (task.currentRing * 2.5));
+        int layers = task.stackMode ? 4 : 1;
 
-        // Ring 0 = exakte Mitte (tiefster Skull)
-        if (task.currentRing == 0) {
-            spawnSingleSkull(level, task.targetX, ringY, task.targetZ, straightDown);
-            return;
-        }
+        for (int layer = 0; layer < layers; layer++) {
+            double spawnY = Math.min(level.getMaxY() - 5, ringBaseY + (layer * 3.5));
 
-        // 3.2 Blöcke Abstand zwischen den Ringen und entlang des Umfangs -> keine Explosion stößt Nachbar-Skulls ab
-        double ringRadius = task.currentRing * 3.2;
-        int skullsInRing = Math.max(6, (int) Math.round((2.0 * Math.PI * ringRadius) / 3.2));
+            if (task.currentRing == 0) {
+                spawnSingleSkull(level, task.targetX, spawnY, task.targetZ);
+                continue;
+            }
 
-        for (int i = 0; i < skullsInRing; i++) {
-            double angle = (2.0 * Math.PI * i) / skullsInRing;
-            double sx = task.targetX + Math.cos(angle) * ringRadius;
-            double sz = task.targetZ + Math.sin(angle) * ringRadius;
-            spawnSingleSkull(level, sx, ringY, sz, straightDown);
+            double ringRadius = task.currentRing * 2.0;
+            int skullsInRing = Math.max(6, (int) Math.round((2.0 * Math.PI * ringRadius) / 1.9));
+
+            for (int i = 0; i < skullsInRing; i++) {
+                double angle = (2.0 * Math.PI * i) / skullsInRing;
+                double sx = task.targetX + Math.cos(angle) * ringRadius;
+                double sz = task.targetZ + Math.sin(angle) * ringRadius;
+                spawnSingleSkull(level, sx, spawnY, sz);
+            }
         }
     }
 
-    private static void spawnSingleSkull(ServerLevel level, double x, double y, double z, Vec3 velocity) {
+    private static void spawnSingleSkull(ServerLevel level, double x, double y, double z) {
         WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, level);
         skull.setPos(x, y, z);
         skull.setXRot(90.0f);
         skull.setYRot(0.0f);
-        skull.setDeltaMovement(velocity);
+        skull.setDeltaMovement(0.0, -3.8, 0.0);
         skull.setDangerous(true);
         level.addFreshEntity(skull);
+        GUIDED_SKULLS.add(skull);
     }
 }
