@@ -12,7 +12,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.EntityType;
@@ -33,16 +32,14 @@ import java.util.List;
 import java.util.Locale;
 
 public class WitherCanonMod implements ModInitializer {
-    private record TrackedSkull(WitherSkull skull, double vx, double vy, double vz) {}
-
-    private static final List<TrackedSkull> TRACKED_SKULLS = new ArrayList<>();
+    private static final List<WitherSkull> TRACKED_SKULLS = new ArrayList<>();
 
     @Override
     public void onInitialize() {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
             dispatcher.register(Commands.literal("withercannon")
                     .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
-                    .then(Commands.argument("staerke", IntegerArgumentType.integer(1, 20))
+                    .then(Commands.argument("staerke", IntegerArgumentType.integer(1, 50))
                             .executes(ctx -> {
                                 ServerPlayer player = ctx.getSource().getPlayerOrException();
                                 int power = IntegerArgumentType.getInteger(ctx, "staerke");
@@ -128,17 +125,15 @@ public class WitherCanonMod implements ModInitializer {
             return InteractionResult.SUCCESS;
         });
 
-        // Hält die Flugbahn jedes Skulls stabil, damit Explosionen andere Skulls nicht wegschleudern
         ServerTickEvents.END_SERVER_TICK.register(server -> {
-            Iterator<TrackedSkull> it = TRACKED_SKULLS.iterator();
+            Iterator<WitherSkull> it = TRACKED_SKULLS.iterator();
             while (it.hasNext()) {
-                TrackedSkull ts = it.next();
-                WitherSkull skull = ts.skull();
+                WitherSkull skull = it.next();
                 if (!skull.isAlive() || skull.isRemoved()) {
                     it.remove();
                     continue;
                 }
-                skull.setDeltaMovement(ts.vx(), ts.vy(), ts.vz());
+                skull.setDeltaMovement(0.0, -4.2, 0.0);
                 skull.hurtMarked = true;
             }
         });
@@ -159,53 +154,42 @@ public class WitherCanonMod implements ModInitializer {
     }
 
     private static void triggerStrike(ServerLevel level, double targetX, double groundY, double targetZ, int power, boolean multiLayer) {
-        RandomSource random = level.getRandom();
-
         int layers = multiLayer ? 3 : 1;
-        int skullsPerLayer = 12 + (power * 10);
-        double radius = 3.0 + power;
-        double baseY = Math.min(level.getMaxY() - 25, groundY + 35.0);
+        // Wächst bis Level 50 sauber mit (Stufe 1 = 5x5, Stufe 50 = 33x33 mit 1.85 Blöcken Sicherheitsabstand)
+        int halfGrid = 2 + (power / 3);
+        double spacing = 1.85;
+        double maxRadius = halfGrid * spacing;
+        double baseY = Math.min(level.getMaxY() - 35, groundY + 35.0);
 
-        // TNT-Zündladung knapp über den Wither-Skulls wie im WMC-Video (bei 4:10)
-        int tntCount = Math.max(1, power / 3);
-        for (int t = 0; t < tntCount; t++) {
-            double angle = (2.0 * Math.PI * t) / tntCount;
-            double tx = targetX + Math.cos(angle) * (radius * 0.45);
-            double tz = targetZ + Math.sin(angle) * (radius * 0.45);
-            double ty = Math.min(level.getMaxY() - 3, baseY + (layers * 5.5) + 3.0);
-
-            PrimedTnt tnt = new PrimedTnt(level, tx, ty, tz, null);
-            tnt.setFuse(0);
-            level.addFreshEntity(tnt);
-        }
+        // TNT-Zündwolke 8 Blöcke ÜBER den Skulls (damit die Druckwelle keinen Skull trifft)
+        double tntY = Math.min(level.getMaxY() - 3, baseY + (layers * 5.0) + 8.0);
+        PrimedTnt tnt = new PrimedTnt(level, targetX, tntY, targetZ, null);
+        tnt.setFuse(0);
+        level.addFreshEntity(tnt);
 
         for (int layer = 0; layer < layers; layer++) {
-            double layerY = Math.min(level.getMaxY() - 5, baseY + (layer * 5.5));
+            double layerY = Math.min(level.getMaxY() - 5, baseY + (layer * 5.0));
 
-            for (int i = 0; i < skullsPerLayer; i++) {
-                double angle = random.nextDouble() * Math.PI * 2.0;
-                double dist = Math.sqrt(random.nextDouble()) * radius;
-                double sx = targetX + Math.cos(angle) * dist;
-                double sz = targetZ + Math.sin(angle) * dist;
+            for (int gx = -halfGrid; gx <= halfGrid; gx++) {
+                for (int gz = -halfGrid; gz <= halfGrid; gz++) {
+                    double sx = targetX + gx * spacing;
+                    double sz = targetZ + gz * spacing;
+                    double dist = Math.hypot(gx * spacing, gz * spacing);
 
-                double sy = layerY + (random.nextDouble() - 0.5) * 3.0;
-                double vx = (random.nextDouble() - 0.5) * 0.12;
-                double vz = (random.nextDouble() - 0.5) * 0.12;
-                double vy = -4.2 - (random.nextDouble() * 0.4);
+                    if (dist <= maxRadius + 0.5) {
+                        double sy = layerY + (dist * 0.6);
 
-                WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, level);
-                skull.setPos(sx, sy, sz);
-                skull.setXRot(90.0f);
-                skull.setYRot(0.0f);
-                skull.setDeltaMovement(vx, vy, vz);
-                skull.setDangerous(true);
-                level.addFreshEntity(skull);
-                TRACKED_SKULLS.add(new TrackedSkull(skull, vx, vy, vz));
+                        WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, level);
+                        skull.setPos(sx, sy, sz);
+                        skull.setXRot(90.0f);
+                        skull.setYRot(0.0f);
+                        skull.setDeltaMovement(0.0, -4.2, 0.0);
+                        skull.setDangerous(true);
+                        level.addFreshEntity(skull);
+                        TRACKED_SKULLS.add(skull);
+                    }
+                }
             }
         }
     }
 }
-
-
-
-
