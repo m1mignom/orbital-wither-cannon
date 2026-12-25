@@ -1,14 +1,12 @@
 pluginManagement {
-	rootProject.name = 'wither-cannon'
-
-		maven {
-			name = 'Fabric'
-			url = 'https://maven.fabricmc.net/'
-		}
-		mavenCentral()
-		gradlePluginPortal()
-	}
+    repositories {
+        maven {
+            name = 'Fabric'
+            url = 'https://fabricmc.net'
+        }
+        mavenCentral()
+        gradlePluginPortal()
+    }
 }
 
-// Should match your modid
-rootProject.name = 'orbital-wither-cannon'
+rootProject.name = 'wither-cannon'
