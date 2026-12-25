@@ -13,7 +13,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
-import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.EntityType;
@@ -36,7 +35,8 @@ public class WitherCanonMod implements ModInitializer {
         final double targetX;
         final double targetZ;
         final int power;
-        int remainingWaves;
+        final int totalRings;
+        int currentRing;
         int tickCounter;
 
         OrbitalStrikeTask(ServerLevel level, double targetX, double targetZ, int power) {
@@ -44,14 +44,15 @@ public class WitherCanonMod implements ModInitializer {
             this.targetX = targetX;
             this.targetZ = targetZ;
             this.power = power;
-            this.remainingWaves = switch (power) {
-                case 1 -> 3;
-                case 2 -> 4;
-                case 3 -> 6;
-                case 4 -> 8;
-                case 5 -> 11;
-                default -> 15; // Stärke 6
+            this.totalRings = switch (power) {
+                case 1 -> 2;  // 2 konzentrische Ringe
+                case 2 -> 4;  // 4 Ringe
+                case 3 -> 6;  // 6 Ringe
+                case 4 -> 8;  // 8 Ringe
+                case 5 -> 11; // 11 Ringe
+                default -> 14; // Stärke 6: 14 massive Ringe
             };
+            this.currentRing = 0;
             this.tickCounter = 0;
         }
     }
@@ -110,7 +111,6 @@ public class WitherCanonMod implements ModInitializer {
                 ));
                 Vec3 target = hit.getLocation();
 
-                // Zerbricht die 1-HP-Angel sofort beim Auslösen
                 EquipmentSlot slot = hand == InteractionHand.MAIN_HAND
                         ? EquipmentSlot.MAINHAND : EquipmentSlot.OFFHAND;
                 stack.hurtAndBreak(1, serverPlayer, slot);
@@ -128,10 +128,10 @@ public class WitherCanonMod implements ModInitializer {
             Iterator<OrbitalStrikeTask> it = ACTIVE_STRIKES.iterator();
             while (it.hasNext()) {
                 OrbitalStrikeTask task = it.next();
-                if (task.tickCounter++ % 3 == 0) {
-                    spawnSkullWave(task);
-                    task.remainingWaves--;
-                    if (task.remainingWaves <= 0) {
+                if (task.tickCounter++ % 2 == 0) {
+                    spawnRingWave(task);
+                    task.currentRing++;
+                    if (task.currentRing >= task.totalRings) {
                         it.remove();
                     }
                 }
@@ -140,7 +140,6 @@ public class WitherCanonMod implements ModInitializer {
     }
 
     private static void giveOrbitalRod(ServerPlayer player, int power) {
-        // Normale Angel ohne Verzauberungs-Glanz, mit sichtbaren 1 HP Haltbarkeit (63/64 Schaden)
         ItemStack rod = new ItemStack(Items.FISHING_ROD);
         rod.set(DataComponents.MAX_DAMAGE, 64);
         rod.set(DataComponents.DAMAGE, 63);
@@ -161,47 +160,36 @@ public class WitherCanonMod implements ModInitializer {
         ACTIVE_STRIKES.add(new OrbitalStrikeTask(level, x, z, power));
     }
 
-    private static void spawnSkullWave(OrbitalStrikeTask task) {
+    private static void spawnRingWave(OrbitalStrikeTask task) {
         ServerLevel level = task.level;
-        RandomSource random = level.getRandom();
-        int power = task.power;
-
-        int skullsPerWave = switch (power) {
-            case 1 -> 9;
-            case 2 -> 14;
-            case 3 -> 16;
-            case 4 -> 19;
-            case 5 -> 21;
-            default -> 23; // Stärke 6
-        };
-
-        double spreadRadius = switch (power) {
-            case 1 -> 3.0;
-            case 2 -> 5.0;
-            case 3 -> 7.5;
-            case 4 -> 10.5;
-            case 5 -> 14.5;
-            default -> 19.5; // Stärke 6
-        };
-
-        // Spawnt über dem Ziel, damit sie schnell und ohne Despawn nach unten einschlagen
         double spawnY = Math.min(level.getMaxY() - 10, 210);
-        Vec3 straightDown = new Vec3(0.0, -3.2 - (power * 0.2), 0.0);
+        Vec3 straightDown = new Vec3(0.0, -3.5 - (task.power * 0.15), 0.0);
 
-        for (int i = 0; i < skullsPerWave; i++) {
-            double angle = random.nextDouble() * Math.PI * 2.0;
-            double dist = Math.sqrt(random.nextDouble()) * spreadRadius;
-            double sx = task.targetX + Math.cos(angle) * dist;
-            double sz = task.targetZ + Math.sin(angle) * dist;
-
-            WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, level);
-            skull.setPos(sx, spawnY + random.nextDouble() * 8.0, sz);
-            skull.setXRot(90.0f);
-            skull.setYRot(0.0f);
-            // Exakt 0 auf X und Z verhindert jedes Seitwärts-Abdriften oder Wegfliegen in den Himmel
-            skull.setDeltaMovement(straightDown);
-            skull.setDangerous(true);
-            level.addFreshEntity(skull);
+        // Ring 0 = exaktes Zentrum, danach konzentrische Ringe mit je 1.6 Blöcken Abstand
+        if (task.currentRing == 0) {
+            spawnSingleSkull(level, task.targetX, spawnY, task.targetZ, straightDown);
+            return;
         }
+
+        double ringRadius = task.currentRing * 1.6;
+        // Umfang / 1.4 ergibt gleichmäßige Abstände entlang jedes Rings
+        int skullsInRing = Math.max(8, (int) Math.round((2.0 * Math.PI * ringRadius) / 1.4));
+
+        for (int i = 0; i < skullsInRing; i++) {
+            double angle = (2.0 * Math.PI * i) / skullsInRing;
+            double sx = task.targetX + Math.cos(angle) * ringRadius;
+            double sz = task.targetZ + Math.sin(angle) * ringRadius;
+            spawnSingleSkull(level, sx, spawnY, sz, straightDown);
+        }
+    }
+
+    private static void spawnSingleSkull(ServerLevel level, double x, double y, double z, Vec3 velocity) {
+        WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, level);
+        skull.setPos(x, y, z);
+        skull.setXRot(90.0f);
+        skull.setYRot(0.0f);
+        skull.setDeltaMovement(velocity);
+        skull.setDangerous(true);
+        level.addFreshEntity(skull);
     }
 }
