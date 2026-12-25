@@ -16,6 +16,7 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.projectile.hurtingprojectile.WitherSkull;
 import net.minecraft.world.item.ItemStack;
@@ -61,7 +62,7 @@ public class WitherCanonMod implements ModInitializer {
     public void onInitialize() {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
             dispatcher.register(Commands.literal("withercanon")
-                    .requires(source -> source.hasPermission(2))
+                    .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
                     .then(Commands.argument("staerke", IntegerArgumentType.integer(1, 6))
                             .executes(ctx -> {
                                 ServerPlayer player = ctx.getSource().getPlayerOrException();
@@ -196,9 +197,10 @@ public class WitherCanonMod implements ModInitializer {
                     (random.nextDouble() - 0.5) * 0.04
             );
 
-            WitherSkull skull = new WitherSkull(level, sx, spawnY + random.nextDouble() * 12.0, sz, downDir);
+            WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, level);
+            skull.setPos(sx, spawnY + random.nextDouble() * 12.0, sz);
+            skull.assignDirectionalMovement(downDir, 2.4 + power * 0.25);
             skull.setDangerous(power >= 2 || random.nextBoolean());
-            skull.setDeltaMovement(downDir.scale(2.4 + power * 0.25));
             level.addFreshEntity(skull);
         }
     }
