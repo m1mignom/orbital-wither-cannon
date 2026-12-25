@@ -1,20 +1,9 @@
-# Automatically build the project and run any configured tests for every push
-# and submitted pull request. This can help catch issues that only occur on
-# certain platforms or Java versions, and provides a first line of defence
-# against bad commits.
-
 name: build
 on: [pull_request, push]
 
 jobs:
   build:
-          - name: capture build artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: orbital-wither-cannon-jar
-          path: |
-            build/libs/*.jar
-            !build/libs/*-sources.jar
+    runs-on: ubuntu-24.04
     steps:
       - name: checkout repository
         uses: actions/checkout@v6
@@ -32,5 +21,5 @@ jobs:
       - name: capture build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: Artifacts
-          path: build/libs/
+          name: orbital-wither-cannon-jar
+          path: build/libs/orbital-wither-cannon-1.0.0.jar
