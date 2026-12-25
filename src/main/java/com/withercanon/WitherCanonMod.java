@@ -32,9 +32,7 @@ import java.util.List;
 import java.util.Locale;
 
 public class WitherCanonMod implements ModInitializer {
-    private record TrackedSkull(WitherSkull skull, double vx, double vy, double vz) {}
-
-    private static final List<TrackedSkull> TRACKED_SKULLS = new ArrayList<>();
+    private static final List<WitherSkull> TRACKED_SKULLS = new ArrayList<>();
 
     @Override
     public void onInitialize() {
@@ -128,15 +126,14 @@ public class WitherCanonMod implements ModInitializer {
         });
 
         ServerTickEvents.END_SERVER_TICK.register(server -> {
-            Iterator<TrackedSkull> it = TRACKED_SKULLS.iterator();
+            Iterator<WitherSkull> it = TRACKED_SKULLS.iterator();
             while (it.hasNext()) {
-                TrackedSkull ts = it.next();
-                WitherSkull skull = ts.skull();
+                WitherSkull skull = it.next();
                 if (!skull.isAlive() || skull.isRemoved()) {
                     it.remove();
                     continue;
                 }
-                skull.setDeltaMovement(ts.vx(), ts.vy(), ts.vz());
+                skull.setDeltaMovement(0.0, -4.5, 0.0);
                 skull.hurtMarked = true;
             }
         });
@@ -158,42 +155,34 @@ public class WitherCanonMod implements ModInitializer {
 
     private static void triggerStrike(ServerLevel level, double targetX, double groundY, double targetZ, int power, boolean multiLayer) {
         int layers = multiLayer ? 3 : 1;
-        // Quadrat-Größe: Stufe 1 = 5x5 Quadrat (25 Skulls), steigt bis Level 50 auf 21x21 Quadrat
+        // Quadrat-Größe: Stufe 1 = 5x5 Quadrat, steigt bis Level 50 auf 21x21 Quadrat
         int halfGrid = 2 + (power / 6);
+        double spacing = 1.6;
         double spawnY = Math.min(level.getMaxY() - 25, groundY + 38.0);
 
-        // TNT-Zündladung direkt über dem Quadrat-Paket
-        PrimedTnt tnt = new PrimedTnt(level, targetX, spawnY + 3.0, targetZ, null);
+        // TNT explodiert direkt auf der Skull-Ebene (spawnY + 0.8) und trifft die Köpfe direkt
+        PrimedTnt tnt = new PrimedTnt(level, targetX, spawnY + 0.8, targetZ, null);
         tnt.setFuse(0);
         level.addFreshEntity(tnt);
 
-        // Startet als enges Quadrat (0.45 Blöcke Abstand) und fächert gleichmäßig zu einem großen Quadrat auf
-        double startSpacing = 0.45;
-        double spreadSpeed = 0.14 + (power * 0.012);
-
         for (int layer = 0; layer < layers; layer++) {
+            // Alle Skulls einer Schicht liegen auf exakt derselben Höhe (völlig flache Ebene)
             double layerY = Math.min(level.getMaxY() - 5, spawnY + (layer * 3.5));
 
             for (int gx = -halfGrid; gx <= halfGrid; gx++) {
                 for (int gz = -halfGrid; gz <= halfGrid; gz++) {
-                    double sx = targetX + (gx * startSpacing);
-                    double sz = targetZ + (gz * startSpacing);
-                    double dist = Math.max(Math.abs(gx), Math.abs(gz));
-                    // Mitte am tiefsten, äußerer Quadratrand leicht höher
-                    double sy = layerY + (dist * 0.45);
-
-                    double vx = gx * spreadSpeed;
-                    double vz = gz * spreadSpeed;
-                    double vy = -4.5;
+                    double sx = targetX + (gx * spacing);
+                    double sz = targetZ + (gz * spacing);
 
                     WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, level);
-                    skull.setPos(sx, sy, sz);
+                    skull.setPos(sx, layerY, sz);
                     skull.setXRot(90.0f);
                     skull.setYRot(0.0f);
-                    skull.setDeltaMovement(vx, vy, vz);
+                    // Kerzengerade senkrecht nach unten
+                    skull.setDeltaMovement(0.0, -4.5, 0.0);
                     skull.setDangerous(true);
                     level.addFreshEntity(skull);
-                    TRACKED_SKULLS.add(new TrackedSkull(skull, vx, vy, vz));
+                    TRACKED_SKULLS.add(skull);
                 }
             }
         }
