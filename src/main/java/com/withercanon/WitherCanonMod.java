@@ -44,14 +44,8 @@ public class WitherCanonMod implements ModInitializer {
             this.targetX = targetX;
             this.targetZ = targetZ;
             this.power = power;
-            this.totalRings = switch (power) {
-                case 1 -> 2;  // 2 konzentrische Ringe
-                case 2 -> 4;  // 4 Ringe
-                case 3 -> 6;  // 6 Ringe
-                case 4 -> 8;  // 8 Ringe
-                case 5 -> 11; // 11 Ringe
-                default -> 14; // Stärke 6: 14 massive Ringe
-            };
+            // Stufe 1 = 3 Ringe (1 Zentrum + 6 + 12 = 19 Skulls), bis Stufe 10 = 12 Ringe
+            this.totalRings = 2 + power;
             this.currentRing = 0;
             this.tickCounter = 0;
         }
@@ -64,7 +58,7 @@ public class WitherCanonMod implements ModInitializer {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
             dispatcher.register(Commands.literal("withercanon")
                     .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
-                    .then(Commands.argument("staerke", IntegerArgumentType.integer(1, 6))
+                    .then(Commands.argument("staerke", IntegerArgumentType.integer(1, 10))
                             .executes(ctx -> {
                                 ServerPlayer player = ctx.getSource().getPlayerOrException();
                                 int power = IntegerArgumentType.getInteger(ctx, "staerke");
@@ -128,7 +122,7 @@ public class WitherCanonMod implements ModInitializer {
             Iterator<OrbitalStrikeTask> it = ACTIVE_STRIKES.iterator();
             while (it.hasNext()) {
                 OrbitalStrikeTask task = it.next();
-                if (task.tickCounter++ % 2 == 0) {
+                if (task.tickCounter++ % 3 == 0) {
                     spawnRingWave(task);
                     task.currentRing++;
                     if (task.currentRing >= task.totalRings) {
@@ -162,24 +156,26 @@ public class WitherCanonMod implements ModInitializer {
 
     private static void spawnRingWave(OrbitalStrikeTask task) {
         ServerLevel level = task.level;
-        double spawnY = Math.min(level.getMaxY() - 10, 210);
-        Vec3 straightDown = new Vec3(0.0, -3.5 - (task.power * 0.15), 0.0);
+        // Mitte spawnt am tiefsten, jeder äußere Ring +6 Blöcke höher -> Kegel-Form + zeitversetzter Einschlag ohne Ablenkung
+        double baseSpawnY = Math.min(level.getMaxY() - 80, 185);
+        double ringY = Math.min(level.getMaxY() - 5, baseSpawnY + (task.currentRing * 6.0));
+        Vec3 straightDown = new Vec3(0.0, -3.8, 0.0);
 
-        // Ring 0 = exaktes Zentrum, danach konzentrische Ringe mit je 1.6 Blöcken Abstand
+        // Ring 0 = exakte Mitte (tiefster Skull)
         if (task.currentRing == 0) {
-            spawnSingleSkull(level, task.targetX, spawnY, task.targetZ, straightDown);
+            spawnSingleSkull(level, task.targetX, ringY, task.targetZ, straightDown);
             return;
         }
 
-        double ringRadius = task.currentRing * 1.6;
-        // Umfang / 1.4 ergibt gleichmäßige Abstände entlang jedes Rings
-        int skullsInRing = Math.max(8, (int) Math.round((2.0 * Math.PI * ringRadius) / 1.4));
+        // 3.2 Blöcke Abstand zwischen den Ringen und entlang des Umfangs -> keine Explosion stößt Nachbar-Skulls ab
+        double ringRadius = task.currentRing * 3.2;
+        int skullsInRing = Math.max(6, (int) Math.round((2.0 * Math.PI * ringRadius) / 3.2));
 
         for (int i = 0; i < skullsInRing; i++) {
             double angle = (2.0 * Math.PI * i) / skullsInRing;
             double sx = task.targetX + Math.cos(angle) * ringRadius;
             double sz = task.targetZ + Math.sin(angle) * ringRadius;
-            spawnSingleSkull(level, sx, spawnY, sz, straightDown);
+            spawnSingleSkull(level, sx, ringY, sz, straightDown);
         }
     }
 
