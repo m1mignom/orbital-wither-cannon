@@ -45,12 +45,12 @@ public class WitherCanonMod implements ModInitializer {
             this.targetZ = targetZ;
             this.power = power;
             this.remainingWaves = switch (power) {
-                case 1 -> 2;
-                case 2 -> 3;
-                case 3 -> 5;
-                case 4 -> 7;
-                case 5 -> 10;
-                default -> 14;
+                case 1 -> 3;
+                case 2 -> 4;
+                case 3 -> 6;
+                case 4 -> 8;
+                case 5 -> 11;
+                default -> 15; // Stärke 6
             };
             this.tickCounter = 0;
         }
@@ -110,6 +110,7 @@ public class WitherCanonMod implements ModInitializer {
                 ));
                 Vec3 target = hit.getLocation();
 
+                // Zerbricht die 1-HP-Angel sofort beim Auslösen
                 EquipmentSlot slot = hand == InteractionHand.MAIN_HAND
                         ? EquipmentSlot.MAINHAND : EquipmentSlot.OFFHAND;
                 stack.hurtAndBreak(1, serverPlayer, slot);
@@ -139,11 +140,11 @@ public class WitherCanonMod implements ModInitializer {
     }
 
     private static void giveOrbitalRod(ServerPlayer player, int power) {
+        // Normale Angel ohne Verzauberungs-Glanz, mit sichtbaren 1 HP Haltbarkeit (63/64 Schaden)
         ItemStack rod = new ItemStack(Items.FISHING_ROD);
-        rod.set(DataComponents.MAX_DAMAGE, 1);
-        rod.set(DataComponents.DAMAGE, 0);
-        rod.set(DataComponents.CUSTOM_NAME, Component.literal("§4§lOrbital Wither Angel §7[Stärke " + power + "]"));
-        rod.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true);
+        rod.set(DataComponents.MAX_DAMAGE, 64);
+        rod.set(DataComponents.DAMAGE, 63);
+        rod.set(DataComponents.CUSTOM_NAME, Component.literal("§fAngel §7[Stärke " + power + "]"));
 
         CompoundTag tag = new CompoundTag();
         tag.putInt("WitherCanonPower", power);
@@ -151,7 +152,7 @@ public class WitherCanonMod implements ModInitializer {
 
         player.getInventory().add(rod);
         player.sendSystemMessage(Component.literal(
-                "§aOrbital Wither Angel (Stärke " + power + ", 1 HP) erhalten! Rechtsklick zum Abfeuern."
+                "§aOrbital-Angel (Stärke " + power + ", 1 HP) erhalten!"
         ));
     }
 
@@ -166,24 +167,26 @@ public class WitherCanonMod implements ModInitializer {
         int power = task.power;
 
         int skullsPerWave = switch (power) {
-            case 1 -> 7;
-            case 2 -> 12;
-            case 3 -> 15;
-            case 4 -> 18;
-            case 5 -> 22;
-            default -> 26;
+            case 1 -> 9;
+            case 2 -> 14;
+            case 3 -> 16;
+            case 4 -> 19;
+            case 5 -> 21;
+            default -> 23; // Stärke 6
         };
 
         double spreadRadius = switch (power) {
-            case 1 -> 2.5;
-            case 2 -> 4.5;
-            case 3 -> 7.0;
-            case 4 -> 10.0;
-            case 5 -> 14.0;
-            default -> 19.0;
+            case 1 -> 3.0;
+            case 2 -> 5.0;
+            case 3 -> 7.5;
+            case 4 -> 10.5;
+            case 5 -> 14.5;
+            default -> 19.5; // Stärke 6
         };
 
-        double spawnY = Math.min(level.getMaxY() - 5, 260);
+        // Spawnt über dem Ziel, damit sie schnell und ohne Despawn nach unten einschlagen
+        double spawnY = Math.min(level.getMaxY() - 10, 210);
+        Vec3 straightDown = new Vec3(0.0, -3.2 - (power * 0.2), 0.0);
 
         for (int i = 0; i < skullsPerWave; i++) {
             double angle = random.nextDouble() * Math.PI * 2.0;
@@ -191,16 +194,13 @@ public class WitherCanonMod implements ModInitializer {
             double sx = task.targetX + Math.cos(angle) * dist;
             double sz = task.targetZ + Math.sin(angle) * dist;
 
-            Vec3 downDir = new Vec3(
-                    (random.nextDouble() - 0.5) * 0.04,
-                    -1.0,
-                    (random.nextDouble() - 0.5) * 0.04
-            );
-
             WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, level);
-            skull.setPos(sx, spawnY + random.nextDouble() * 12.0, sz);
-            skull.setDeltaMovement(downDir.scale(2.4 + power * 0.25));
-            skull.setDangerous(power >= 2 || random.nextBoolean());
+            skull.setPos(sx, spawnY + random.nextDouble() * 8.0, sz);
+            skull.setXRot(90.0f);
+            skull.setYRot(0.0f);
+            // Exakt 0 auf X und Z verhindert jedes Seitwärts-Abdriften oder Wegfliegen in den Himmel
+            skull.setDeltaMovement(straightDown);
+            skull.setDangerous(true);
             level.addFreshEntity(skull);
         }
     }
