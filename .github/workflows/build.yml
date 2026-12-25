@@ -22,4 +22,4 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: orbital-wither-cannon-jar
-          path: build/libs/orbital-wither-cannon-1.0.0.jar
+          path: build/libs/wither-cannon-26.1.jar
