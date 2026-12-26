@@ -39,18 +39,16 @@ public class WitherCanonMod implements ModInitializer {
         final double spawnY;
         final int power;
         final boolean multiLayer;
-        final int clusterGrid;
         int remainingSkulls;
         int spawnedCount;
 
-        PendingStrike(ServerLevel level, double targetX, double targetZ, double spawnY, int power, boolean multiLayer, int totalSkulls, int clusterGrid) {
+        PendingStrike(ServerLevel level, double targetX, double targetZ, double spawnY, int power, boolean multiLayer, int totalSkulls) {
             this.level = level;
             this.targetX = targetX;
             this.targetZ = targetZ;
             this.spawnY = spawnY;
             this.power = power;
             this.multiLayer = multiLayer;
-            this.clusterGrid = clusterGrid;
             this.remainingSkulls = totalSkulls;
             this.spawnedCount = 0;
         }
@@ -155,28 +153,25 @@ public class WitherCanonMod implements ModInitializer {
                 PendingStrike ps = it.next();
                 int batch = Math.min(140, ps.remainingSkulls);
                 int layers = ps.multiLayer ? 3 : 1;
-                int grid = ps.clusterGrid;
-                int totalClusters = grid * grid;
-                // 2.0 Blöcke Abstand zwischen den einzelnen Klumpen (wie im Video!)
-                double clusterSpacing = 2.0;
-                double microSpacing = 0.08;
+
+                // 2x2 Blöcke Gesamtfläche (von -0.9 bis +0.9) mit 1/4 Überlappung (0.225 Blöcke Schrittweite -> 9x9 = 81 Plätze pro Ebene)
+                int gridSide = 9;
+                double step = 0.225;
+                double halfSpan = ((gridSide - 1) * step) / 2.0;
 
                 for (int i = 0; i < batch; i++) {
                     int idx = ps.spawnedCount++;
-                    int clusterIdx = idx % totalClusters;
-                    int inClusterIdx = idx / totalClusters;
+                    int layer = idx % layers;
+                    int cell = idx / layers;
 
-                    int cx = (clusterIdx % grid) - (grid / 2);
-                    int cz = (clusterIdx / grid) - (grid / 2);
+                    int gx = cell % gridSide;
+                    int gz = (cell / gridSide) % gridSide;
+                    // Wenn mehr Skulls als 81 pro Ebene vorhanden sind, leicht vertikal stapeln (mit 1/4 Überlappung)
+                    int subStack = cell / (gridSide * gridSide);
 
-                    int layer = inClusterIdx % layers;
-                    int cell = inClusterIdx / layers;
-                    int mx = (cell % 3) - 1;
-                    int mz = ((cell / 3) % 3) - 1;
-
-                    double sx = ps.targetX + (cx * clusterSpacing) + (mx * microSpacing);
-                    double sz = ps.targetZ + (cz * clusterSpacing) + (mz * microSpacing);
-                    double sy = Math.min(ps.level.getMaxY() - 5, ps.spawnY + (layer * 0.45));
+                    double sx = ps.targetX - halfSpan + (gx * step);
+                    double sz = ps.targetZ - halfSpan + (gz * step);
+                    double sy = Math.min(ps.level.getMaxY() - 5, ps.spawnY + (layer * 0.45) + (subStack * 0.24));
 
                     WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, ps.level);
                     skull.setPos(sx, sy, sz);
@@ -190,13 +185,12 @@ public class WitherCanonMod implements ModInitializer {
                 ps.remainingSkulls -= batch;
 
                 if (ps.remainingSkulls <= 0) {
-                    // Über jedem 2-Block-Cluster explodiert ein eigenes TNT und boostet es nach unten
-                    double tntY = Math.min(ps.level.getMaxY() - 2, ps.spawnY + (layers * 0.45) + 0.8);
-                    for (int cx = -(grid / 2); cx <= (grid / 2); cx++) {
-                        for (int cz = -(grid / 2); cz <= (grid / 2); cz++) {
-                            double tx = ps.targetX + (cx * clusterSpacing);
-                            double tz = ps.targetZ + (cz * clusterSpacing);
-                            PrimedTnt tnt = new PrimedTnt(ps.level, tx, tntY, tz, null);
+                    // 4 TNT-Ladungen direkt über dem 2x2-Feld zünden das ganze Paket nach unten
+                    double tntY = Math.min(ps.level.getMaxY() - 2, ps.spawnY + (layers * 0.45) + 0.9);
+                    double[] offsets = {-0.5, 0.5};
+                    for (double ox : offsets) {
+                        for (double oz : offsets) {
+                            PrimedTnt tnt = new PrimedTnt(ps.level, ps.targetX + ox, tntY, ps.targetZ + oz, null);
                             tnt.setFuse(2);
                             tnt.setDeltaMovement(0.0, 0.0, 0.0);
                             ps.level.addFreshEntity(tnt);
@@ -228,10 +222,7 @@ public class WitherCanonMod implements ModInitializer {
         int baseCount = 16 << shift;
         int totalSkulls = Math.min(480, multiLayer ? baseCount * 2 : baseCount);
 
-        // Teilt größere Stufen in 2-Block-Cluster auf (1x1 -> 3x3 -> 5x5 Cluster)
-        int clusterGrid = power <= 2 ? 1 : (power <= 8 ? 3 : 5);
-
         double spawnY = Math.min(level.getMaxY() - 10, groundY + 100.0);
-        PENDING_STRIKES.add(new PendingStrike(level, targetX, targetZ, spawnY, power, multiLayer, totalSkulls, clusterGrid));
+        PENDING_STRIKES.add(new PendingStrike(level, targetX, targetZ, spawnY, power, multiLayer, totalSkulls));
     }
 }
