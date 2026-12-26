@@ -4,6 +4,7 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.component.DataComponents;
@@ -25,9 +26,37 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
 
 public class WitherCanonMod implements ModInitializer {
+    private static class PendingStrike {
+        final ServerLevel level;
+        final double targetX;
+        final double targetZ;
+        final double spawnY;
+        final int power;
+        final boolean multiLayer;
+        int remainingSkulls;
+        int spawnedCount;
+        boolean tntSpawned;
+
+        PendingStrike(ServerLevel level, double targetX, double targetZ, double spawnY, int power, boolean multiLayer, int totalSkulls) {
+            this.level = level;
+            this.targetX = targetX;
+            this.targetZ = targetZ;
+            this.spawnY = spawnY;
+            this.power = power;
+            this.multiLayer = multiLayer;
+            this.remainingSkulls = totalSkulls;
+            this.spawnedCount = 0;
+            this.tntSpawned = false;
+        }
+    }
+
+    private static final List<PendingStrike> PENDING_STRIKES = new ArrayList<>();
 
     @Override
     public void onInitialize() {
@@ -119,13 +148,61 @@ public class WitherCanonMod implements ModInitializer {
 
             return InteractionResult.SUCCESS;
         });
+
+        // Spawnt große Mengen gestaffelt pro Tick (120 Skulls/Tick), damit das Spiel nicht laggt
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            Iterator<PendingStrike> it = PENDING_STRIKES.iterator();
+            while (it.hasNext()) {
+                PendingStrike ps = it.next();
+                int batch = Math.min(120, ps.remainingSkulls);
+                int layers = ps.multiLayer ? 3 : 1;
+                double microSpacing = 0.05;
+
+                for (int i = 0; i < batch; i++) {
+                    int idx = ps.spawnedCount++;
+                    int layer = idx % layers;
+                    int cell = idx / layers;
+                    int side = 7;
+                    int gx = (cell % side) - (side / 2);
+                    int gz = ((cell / side) % side) - (side / 2);
+
+                    double sx = ps.targetX + (gx * microSpacing);
+                    double sz = ps.targetZ + (gz * microSpacing);
+                    double sy = Math.min(ps.level.getMaxY() - 5, ps.spawnY + (layer * 0.35));
+
+                    WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, ps.level);
+                    skull.setPos(sx, sy, sz);
+                    skull.setXRot(90.0f);
+                    skull.setYRot(0.0f);
+                    skull.setDeltaMovement(0.0, 0.0, 0.0);
+                    skull.setDangerous(true);
+                    ps.level.addFreshEntity(skull);
+                }
+
+                ps.remainingSkulls -= batch;
+
+                if (ps.remainingSkulls <= 0 && !ps.tntSpawned) {
+                    ps.tntSpawned = true;
+                    double tntY = Math.min(ps.level.getMaxY() - 2, ps.spawnY + (layers * 0.35) + 0.7);
+                    int tntCharge = Math.min(8, Math.max(2, 1 + (ps.power / 4)));
+                    for (int t = 0; t < tntCharge; t++) {
+                        PrimedTnt tnt = new PrimedTnt(ps.level, ps.targetX, tntY, ps.targetZ, null);
+                        tnt.setFuse(2);
+                        tnt.setDeltaMovement(0.0, 0.0, 0.0);
+                        ps.level.addFreshEntity(tnt);
+                    }
+                    it.remove();
+                }
+            }
+        });
     }
 
     private static void giveOrbitalRod(ServerPlayer player, int power, boolean multiLayer) {
         ItemStack rod = new ItemStack(Items.FISHING_ROD);
         rod.set(DataComponents.MAX_DAMAGE, 64);
         rod.set(DataComponents.DAMAGE, 63);
-        rod.set(DataComponents.CUSTOM_NAME, Component.literal("§fFishing Rod"));
+        String modeName = multiLayer ? "stab" : "normal";
+        rod.set(DataComponents.CUSTOM_NAME, Component.literal("Fishing Rod " + power + " " + modeName));
 
         CompoundTag tag = new CompoundTag();
         tag.putInt("WitherCanonPower", power);
@@ -136,40 +213,12 @@ public class WitherCanonMod implements ModInitializer {
     }
 
     private static void triggerStrike(ServerLevel level, double targetX, double groundY, double targetZ, int power, boolean multiLayer) {
-        int layers = multiLayer ? 3 : 1;
-        // Dichtes Quadrat-Paket: Stufe 1 = 5x5 (25 Skulls), steigt bis Level 50 auf 21x21
-        int halfGrid = 2 + (power / 6);
-        double spacing = 0.45;
-        double spawnY = Math.min(level.getMaxY() - 25, groundY + 38.0);
+        // Verdoppelt sich pro Stufe (16 -> 32 -> 64 -> 128 -> 256 -> max. 450 für lagfreies Spielen)
+        int shift = Math.min(power - 1, 6);
+        int baseCount = 16 << shift;
+        int totalSkulls = Math.min(450, multiLayer ? baseCount * 2 : baseCount);
 
-        for (int layer = 0; layer < layers; layer++) {
-            double layerY = Math.min(level.getMaxY() - 8, spawnY + (layer * 1.2));
-
-            for (int gx = -halfGrid; gx <= halfGrid; gx++) {
-                for (int gz = -halfGrid; gz <= halfGrid; gz++) {
-                    double sx = targetX + (gx * spacing);
-                    double sz = targetZ + (gz * spacing);
-
-                    WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, level);
-                    skull.setPos(sx, layerY, sz);
-                    skull.setXRot(90.0f);
-                    skull.setYRot(0.0f);
-                    // Starten frei bewegbar mit kleinem Abwärts-Impuls, damit das TNT sie voll wegschleudert!
-                    skull.setDeltaMovement(0.0, -1.2, 0.0);
-                    skull.setDangerous(true);
-                    level.addFreshEntity(skull);
-                }
-            }
-        }
-
-        // TNT spawnt direkt 1.5 Blöcke ÜBER dem dichten Quadrat und explodiert nach 2 Ticks!
-        double tntY = Math.min(level.getMaxY() - 3, spawnY + (layers * 1.2) + 1.5);
-        int tntCharge = Math.max(1, 1 + (power / 10));
-        for (int t = 0; t < tntCharge; t++) {
-            PrimedTnt tnt = new PrimedTnt(level, targetX, tntY, targetZ, null);
-            tnt.setFuse(2);
-            tnt.setDeltaMovement(0.0, -1.2, 0.0);
-            level.addFreshEntity(tnt);
-        }
+        double spawnY = Math.min(level.getMaxY() - 10, groundY + 100.0);
+        PENDING_STRIKES.add(new PendingStrike(level, targetX, targetZ, spawnY, power, multiLayer, totalSkulls));
     }
 }
