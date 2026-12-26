@@ -51,43 +51,48 @@ public class WitherCanonMod implements ModInitializer {
         return list;
     }
 
+    private static class ScheduledWave {
+        final ServerLevel level;
+        final double targetX;
+        final double groundY;
+        final double targetZ;
+        final int power;
+        int delayTicks;
+
+        ScheduledWave(ServerLevel level, double targetX, double groundY, double targetZ, int power, int delayTicks) {
+            this.level = level;
+            this.targetX = targetX;
+            this.groundY = groundY;
+            this.targetZ = targetZ;
+            this.power = power;
+            this.delayTicks = delayTicks;
+        }
+    }
+
     private static class PendingStrike {
         final ServerLevel level;
         final double targetX;
         final double targetZ;
         final double spawnY;
-        final int power;
-        final boolean multiLayer;
         final List<WitherSkull> spawnedSkulls = new ArrayList<>();
         int remainingSkulls;
         int spawnedCount;
         double highestSkullY;
 
-        PendingStrike(ServerLevel level, double targetX, double targetZ, double spawnY, int power, boolean multiLayer, int totalSkulls) {
+        PendingStrike(ServerLevel level, double targetX, double targetZ, double spawnY, int totalSkulls) {
             this.level = level;
             this.targetX = targetX;
             this.targetZ = targetZ;
             this.spawnY = spawnY;
-            this.power = power;
-            this.multiLayer = multiLayer;
             this.remainingSkulls = totalSkulls;
             this.spawnedCount = 0;
             this.highestSkullY = spawnY;
         }
     }
 
-    private static class BoostedSkull {
-        final WitherSkull skull;
-        Vec3 lockedVelocity;
-
-        BoostedSkull(WitherSkull skull) {
-            this.skull = skull;
-            this.lockedVelocity = null;
-        }
-    }
-
+    private static final List<ScheduledWave> SCHEDULED_WAVES = new ArrayList<>();
     private static final List<PendingStrike> PENDING_STRIKES = new ArrayList<>();
-    private static final List<BoostedSkull> BOOSTED_SKULLS = new ArrayList<>();
+    private static final List<WitherSkull> BOOSTED_SKULLS = new ArrayList<>();
 
     @Override
     public void onInitialize() {
@@ -124,8 +129,8 @@ public class WitherCanonMod implements ModInitializer {
                                         ServerPlayer player = ctx.getSource().getPlayerOrException();
                                         int power = IntegerArgumentType.getInteger(ctx, "staerke");
                                         String mode = StringArgumentType.getString(ctx, "modus").toLowerCase(Locale.ROOT);
-                                        boolean multiLayer = mode.equals("stab") || mode.equals("stack");
-                                        giveOrbitalRod(player, power, multiLayer);
+                                        boolean stabMode = mode.equals("stab") || mode.equals("stack");
+                                        giveOrbitalRod(player, power, stabMode);
                                         return 1;
                                     })
                                     .then(Commands.argument("x", IntegerArgumentType.integer())
@@ -134,11 +139,11 @@ public class WitherCanonMod implements ModInitializer {
                                                         ServerLevel level = ctx.getSource().getLevel();
                                                         int power = IntegerArgumentType.getInteger(ctx, "staerke");
                                                         String mode = StringArgumentType.getString(ctx, "modus").toLowerCase(Locale.ROOT);
-                                                        boolean multiLayer = mode.equals("stab") || mode.equals("stack");
+                                                        boolean stabMode = mode.equals("stab") || mode.equals("stack");
                                                         int x = IntegerArgumentType.getInteger(ctx, "x");
                                                         int z = IntegerArgumentType.getInteger(ctx, "z");
                                                         double groundY = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
-                                                        triggerStrike(level, x + 0.5, groundY, z + 0.5, power, multiLayer);
+                                                        triggerStrike(level, x + 0.5, groundY, z + 0.5, power, stabMode);
                                                         return 1;
                                                     })
                                             )
@@ -161,7 +166,7 @@ public class WitherCanonMod implements ModInitializer {
             if (!world.isClientSide() && player instanceof ServerPlayer serverPlayer && world instanceof ServerLevel serverLevel) {
                 CompoundTag tag = customData.copyTag();
                 int power = tag.getIntOr("WitherCanonPower", 1);
-                boolean multiLayer = tag.getBooleanOr("WitherCanonStack", false);
+                boolean stabMode = tag.getBooleanOr("WitherCanonStack", false);
 
                 Vec3 eyePos = serverPlayer.getEyePosition(1.0f);
                 Vec3 endPos = eyePos.add(serverPlayer.getLookAngle().scale(250.0));
@@ -174,32 +179,38 @@ public class WitherCanonMod implements ModInitializer {
                         ? EquipmentSlot.MAINHAND : EquipmentSlot.OFFHAND;
                 stack.hurtAndBreak(1, serverPlayer, slot);
 
-                triggerStrike(serverLevel, target.x, target.y, target.z, power, multiLayer);
+                triggerStrike(serverLevel, target.x, target.y, target.z, power, stabMode);
             }
 
             return InteractionResult.SUCCESS;
         });
 
         ServerTickEvents.END_SERVER_TICK.register(server -> {
+            // Zeitgesteuerte Wellen für den Stab-Modus (Salve 2 nach 3 Sek., Salve 3 nach 6 Sek.)
+            Iterator<ScheduledWave> wIt = SCHEDULED_WAVES.iterator();
+            while (wIt.hasNext()) {
+                ScheduledWave sw = wIt.next();
+                if (--sw.delayTicks <= 0) {
+                    launchSingleVolley(sw.level, sw.targetX, sw.groundY, sw.targetZ, sw.power);
+                    wIt.remove();
+                }
+            }
+
             Iterator<PendingStrike> it = PENDING_STRIKES.iterator();
             while (it.hasNext()) {
                 PendingStrike ps = it.next();
-                int batch = Math.min(140, ps.remainingSkulls);
-                int layers = ps.multiLayer ? 3 : 1;
+                int batch = Math.min(500, ps.remainingSkulls);
                 int slotsPerPlane = GRID_OFFSETS.size();
 
                 for (int i = 0; i < batch; i++) {
                     int idx = ps.spawnedCount++;
-                    int layer = idx % layers;
-                    int cell = idx / layers;
-
-                    int slotIdx = cell % slotsPerPlane;
-                    int subStack = cell / slotsPerPlane;
+                    int slotIdx = idx % slotsPerPlane;
+                    int subStack = idx / slotsPerPlane;
                     double[] offset = GRID_OFFSETS.get(slotIdx);
 
                     double sx = ps.targetX + offset[0];
                     double sz = ps.targetZ + offset[1];
-                    double sy = Math.min(ps.level.getMaxY() - 5, ps.spawnY + (layer * 0.45) + (subStack * 0.25));
+                    double sy = Math.min(ps.level.getMaxY() - 5, ps.spawnY + (subStack * 0.25));
                     if (sy > ps.highestSkullY) {
                         ps.highestSkullY = sy;
                     }
@@ -218,45 +229,33 @@ public class WitherCanonMod implements ModInitializer {
                 if (ps.remainingSkulls <= 0) {
                     for (WitherSkull skull : ps.spawnedSkulls) {
                         skull.setNoGravity(false);
-                        BOOSTED_SKULLS.add(new BoostedSkull(skull));
+                        BOOSTED_SKULLS.add(skull);
                     }
 
                     double tntY = Math.min(ps.level.getMaxY() - 2, ps.highestSkullY + 1.6);
-                    if (ps.power >= 50) {
-                        // Ab Stufe 50: 4 TNT im 2x2-Raster über den Köpfen
-                        double[] tntOffsets = {-0.6, 0.6};
-                        for (double ox : tntOffsets) {
-                            for (double oz : tntOffsets) {
-                                spawnFixedTnt(ps.level, ps.targetX + ox, tntY, ps.targetZ + oz);
-                            }
+                    double[] tntOffsets = {-0.6, 0.6};
+                    for (double ox : tntOffsets) {
+                        for (double oz : tntOffsets) {
+                            spawnFixedTnt(ps.level, ps.targetX + ox, tntY, ps.targetZ + oz);
                         }
-                    } else {
-                        // Unter Stufe 50: 2 TNT in einem Block exakt in der Mitte über den Köpfen
-                        spawnFixedTnt(ps.level, ps.targetX, tntY, ps.targetZ);
-                        spawnFixedTnt(ps.level, ps.targetX, tntY, ps.targetZ);
                     }
                     it.remove();
                 }
             }
 
-            // Sobald das TNT die Skulls geboostet hat, wird ihre Flugbahn eingefroren, damit keine Kopf-Explosion andere wegstößt!
-            Iterator<BoostedSkull> bIt = BOOSTED_SKULLS.iterator();
+            Iterator<WitherSkull> bIt = BOOSTED_SKULLS.iterator();
             while (bIt.hasNext()) {
-                BoostedSkull bs = bIt.next();
-                WitherSkull skull = bs.skull;
+                WitherSkull skull = bIt.next();
                 if (!skull.isAlive() || skull.isRemoved()) {
                     bIt.remove();
                     continue;
                 }
                 Vec3 vel = skull.getDeltaMovement();
-                if (bs.lockedVelocity == null) {
-                    // Wartet auf den ersten TNT-Boost nach unten
-                    if (vel.y < -0.25) {
-                        bs.lockedVelocity = vel;
-                    }
-                } else {
-                    skull.setDeltaMovement(bs.lockedVelocity);
+                if (vel.y < -0.25) {
+                    skull.setNoGravity(true);
+                    skull.setDeltaMovement(vel.x, vel.y, vel.z);
                     skull.hurtMarked = true;
+                    bIt.remove();
                 }
             }
         });
@@ -271,27 +270,36 @@ public class WitherCanonMod implements ModInitializer {
         level.addFreshEntity(tnt);
     }
 
-    private static void giveOrbitalRod(ServerPlayer player, int power, boolean multiLayer) {
+    private static void giveOrbitalRod(ServerPlayer player, int power, boolean stabMode) {
         ItemStack rod = new ItemStack(Items.FISHING_ROD);
         rod.set(DataComponents.MAX_DAMAGE, 64);
         rod.set(DataComponents.DAMAGE, 63);
-        String modeName = multiLayer ? "stab" : "normal";
+        String modeName = stabMode ? "stab" : "normal";
         rod.set(DataComponents.CUSTOM_NAME, Component.literal("Fishing Rod " + power + " " + modeName));
 
         CompoundTag tag = new CompoundTag();
         tag.putInt("WitherCanonPower", power);
-        tag.putBoolean("WitherCanonStack", multiLayer);
+        tag.putBoolean("WitherCanonStack", stabMode);
         rod.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
 
         player.getInventory().add(rod);
     }
 
-    private static void triggerStrike(ServerLevel level, double targetX, double groundY, double targetZ, int power, boolean multiLayer) {
-        int shift = Math.min(power - 1, 6);
-        int baseCount = 16 << shift;
-        int totalSkulls = Math.min(480, multiLayer ? baseCount * 2 : baseCount);
+    private static void triggerStrike(ServerLevel level, double targetX, double groundY, double targetZ, int power, boolean stabMode) {
+        // 1. Einschlag sofort starten
+        launchSingleVolley(level, targetX, groundY, targetZ, power);
 
-        double spawnY = Math.min(level.getMaxY() - 10, groundY + 35.0);
-        PENDING_STRIKES.add(new PendingStrike(level, targetX, targetZ, spawnY, power, multiLayer, totalSkulls));
+        // Im Stab-Modus: Nach 3 Sekunden (60 Ticks) 2. Einschlag, nach 6 Sekunden (120 Ticks) 3. Einschlag
+        if (stabMode) {
+            SCHEDULED_WAVES.add(new ScheduledWave(level, targetX, groundY, targetZ, power, 60));
+            SCHEDULED_WAVES.add(new ScheduledWave(level, targetX, groundY, targetZ, power, 120));
+        }
+    }
+
+    private static void launchSingleVolley(ServerLevel level, double targetX, double groundY, double targetZ, int power) {
+        int shift = Math.min(power - 1, 6);
+        int totalSkulls = Math.min(480, 16 << shift);
+        double spawnY = Math.min(level.getMaxY() - 10, groundY + 50.0);
+        PENDING_STRIKES.add(new PendingStrike(level, targetX, targetZ, spawnY, totalSkulls));
     }
 }
