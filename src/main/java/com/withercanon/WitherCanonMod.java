@@ -4,7 +4,6 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.component.DataComponents;
@@ -26,13 +25,9 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
-import java.util.ArrayList;
-import java.util.Iterator;
-import java.util.List;
 import java.util.Locale;
 
 public class WitherCanonMod implements ModInitializer {
-    private static final List<WitherSkull> TRACKED_SKULLS = new ArrayList<>();
 
     @Override
     public void onInitialize() {
@@ -124,19 +119,6 @@ public class WitherCanonMod implements ModInitializer {
 
             return InteractionResult.SUCCESS;
         });
-
-        ServerTickEvents.END_SERVER_TICK.register(server -> {
-            Iterator<WitherSkull> it = TRACKED_SKULLS.iterator();
-            while (it.hasNext()) {
-                WitherSkull skull = it.next();
-                if (!skull.isAlive() || skull.isRemoved()) {
-                    it.remove();
-                    continue;
-                }
-                skull.setDeltaMovement(0.0, -4.5, 0.0);
-                skull.hurtMarked = true;
-            }
-        });
     }
 
     private static void giveOrbitalRod(ServerPlayer player, int power, boolean multiLayer) {
@@ -155,19 +137,13 @@ public class WitherCanonMod implements ModInitializer {
 
     private static void triggerStrike(ServerLevel level, double targetX, double groundY, double targetZ, int power, boolean multiLayer) {
         int layers = multiLayer ? 3 : 1;
-        // Quadrat-Größe: Stufe 1 = 5x5 Quadrat, steigt bis Level 50 auf 21x21 Quadrat
+        // Dichtes Quadrat-Paket: Stufe 1 = 5x5 (25 Skulls), steigt bis Level 50 auf 21x21
         int halfGrid = 2 + (power / 6);
-        double spacing = 1.6;
+        double spacing = 0.45;
         double spawnY = Math.min(level.getMaxY() - 25, groundY + 38.0);
 
-        // TNT explodiert direkt auf der Skull-Ebene (spawnY + 0.8) und trifft die Köpfe direkt
-        PrimedTnt tnt = new PrimedTnt(level, targetX, spawnY + 0.8, targetZ, null);
-        tnt.setFuse(0);
-        level.addFreshEntity(tnt);
-
         for (int layer = 0; layer < layers; layer++) {
-            // Alle Skulls einer Schicht liegen auf exakt derselben Höhe (völlig flache Ebene)
-            double layerY = Math.min(level.getMaxY() - 5, spawnY + (layer * 3.5));
+            double layerY = Math.min(level.getMaxY() - 8, spawnY + (layer * 1.2));
 
             for (int gx = -halfGrid; gx <= halfGrid; gx++) {
                 for (int gz = -halfGrid; gz <= halfGrid; gz++) {
@@ -178,13 +154,22 @@ public class WitherCanonMod implements ModInitializer {
                     skull.setPos(sx, layerY, sz);
                     skull.setXRot(90.0f);
                     skull.setYRot(0.0f);
-                    // Kerzengerade senkrecht nach unten
-                    skull.setDeltaMovement(0.0, -4.5, 0.0);
+                    // Starten frei bewegbar mit kleinem Abwärts-Impuls, damit das TNT sie voll wegschleudert!
+                    skull.setDeltaMovement(0.0, -1.2, 0.0);
                     skull.setDangerous(true);
                     level.addFreshEntity(skull);
-                    TRACKED_SKULLS.add(skull);
                 }
             }
+        }
+
+        // TNT spawnt direkt 1.5 Blöcke ÜBER dem dichten Quadrat und explodiert nach 2 Ticks!
+        double tntY = Math.min(level.getMaxY() - 3, spawnY + (layers * 1.2) + 1.5);
+        int tntCharge = Math.max(1, 1 + (power / 10));
+        for (int t = 0; t < tntCharge; t++) {
+            PrimedTnt tnt = new PrimedTnt(level, targetX, tntY, targetZ, null);
+            tnt.setFuse(2);
+            tnt.setDeltaMovement(0.0, -1.2, 0.0);
+            level.addFreshEntity(tnt);
         }
     }
 }
