@@ -56,17 +56,19 @@ public class WitherCanonMod implements ModInitializer {
         final double targetX;
         final double targetZ;
         final double spawnY;
+        final int power;
         final boolean multiLayer;
         final List<WitherSkull> spawnedSkulls = new ArrayList<>();
         int remainingSkulls;
         int spawnedCount;
         double highestSkullY;
 
-        PendingStrike(ServerLevel level, double targetX, double targetZ, double spawnY, boolean multiLayer, int totalSkulls) {
+        PendingStrike(ServerLevel level, double targetX, double targetZ, double spawnY, int power, boolean multiLayer, int totalSkulls) {
             this.level = level;
             this.targetX = targetX;
             this.targetZ = targetZ;
             this.spawnY = spawnY;
+            this.power = power;
             this.multiLayer = multiLayer;
             this.remainingSkulls = totalSkulls;
             this.spawnedCount = 0;
@@ -74,14 +76,25 @@ public class WitherCanonMod implements ModInitializer {
         }
     }
 
+    private static class BoostedSkull {
+        final WitherSkull skull;
+        Vec3 lockedVelocity;
+
+        BoostedSkull(WitherSkull skull) {
+            this.skull = skull;
+            this.lockedVelocity = null;
+        }
+    }
+
     private static final List<PendingStrike> PENDING_STRIKES = new ArrayList<>();
+    private static final List<BoostedSkull> BOOSTED_SKULLS = new ArrayList<>();
 
     @Override
     public void onInitialize() {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
             dispatcher.register(Commands.literal("withercannon")
                     .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
-                    .then(Commands.argument("staerke", IntegerArgumentType.integer(1, 50))
+                    .then(Commands.argument("staerke", IntegerArgumentType.integer(1, 100))
                             .executes(ctx -> {
                                 ServerPlayer player = ctx.getSource().getPlayerOrException();
                                 int power = IntegerArgumentType.getInteger(ctx, "staerke");
@@ -203,23 +216,59 @@ public class WitherCanonMod implements ModInitializer {
                 ps.remainingSkulls -= batch;
 
                 if (ps.remainingSkulls <= 0) {
-                    // Alle Skulls für den TNT-Boost freigeben
                     for (WitherSkull skull : ps.spawnedSkulls) {
                         skull.setNoGravity(false);
+                        BOOSTED_SKULLS.add(new BoostedSkull(skull));
                     }
 
-                    // TNT exakt mittig fixieren (ohne zufälligen Minecraft-TNT-Sprung zur Seite!)
                     double tntY = Math.min(ps.level.getMaxY() - 2, ps.highestSkullY + 1.6);
-                    PrimedTnt tnt = new PrimedTnt(ps.level, ps.targetX, tntY, ps.targetZ, null);
-                    tnt.setPos(ps.targetX, tntY, ps.targetZ);
-                    tnt.setDeltaMovement(0.0, 0.0, 0.0);
-                    tnt.setNoGravity(true);
-                    tnt.setFuse(1);
-                    ps.level.addFreshEntity(tnt);
+                    if (ps.power >= 50) {
+                        // Ab Stufe 50: 4 TNT im 2x2-Raster über den Köpfen
+                        double[] tntOffsets = {-0.6, 0.6};
+                        for (double ox : tntOffsets) {
+                            for (double oz : tntOffsets) {
+                                spawnFixedTnt(ps.level, ps.targetX + ox, tntY, ps.targetZ + oz);
+                            }
+                        }
+                    } else {
+                        // Unter Stufe 50: 2 TNT in einem Block exakt in der Mitte über den Köpfen
+                        spawnFixedTnt(ps.level, ps.targetX, tntY, ps.targetZ);
+                        spawnFixedTnt(ps.level, ps.targetX, tntY, ps.targetZ);
+                    }
                     it.remove();
                 }
             }
+
+            // Sobald das TNT die Skulls geboostet hat, wird ihre Flugbahn eingefroren, damit keine Kopf-Explosion andere wegstößt!
+            Iterator<BoostedSkull> bIt = BOOSTED_SKULLS.iterator();
+            while (bIt.hasNext()) {
+                BoostedSkull bs = bIt.next();
+                WitherSkull skull = bs.skull;
+                if (!skull.isAlive() || skull.isRemoved()) {
+                    bIt.remove();
+                    continue;
+                }
+                Vec3 vel = skull.getDeltaMovement();
+                if (bs.lockedVelocity == null) {
+                    // Wartet auf den ersten TNT-Boost nach unten
+                    if (vel.y < -0.25) {
+                        bs.lockedVelocity = vel;
+                    }
+                } else {
+                    skull.setDeltaMovement(bs.lockedVelocity);
+                    skull.hurtMarked = true;
+                }
+            }
         });
+    }
+
+    private static void spawnFixedTnt(ServerLevel level, double x, double y, double z) {
+        PrimedTnt tnt = new PrimedTnt(level, x, y, z, null);
+        tnt.setPos(x, y, z);
+        tnt.setDeltaMovement(0.0, 0.0, 0.0);
+        tnt.setNoGravity(true);
+        tnt.setFuse(1);
+        level.addFreshEntity(tnt);
     }
 
     private static void giveOrbitalRod(ServerPlayer player, int power, boolean multiLayer) {
@@ -242,7 +291,7 @@ public class WitherCanonMod implements ModInitializer {
         int baseCount = 16 << shift;
         int totalSkulls = Math.min(480, multiLayer ? baseCount * 2 : baseCount);
 
-        double spawnY = Math.min(level.getMaxY() - 10, groundY + 25.0);
-        PENDING_STRIKES.add(new PendingStrike(level, targetX, targetZ, spawnY, multiLayer, totalSkulls));
+        double spawnY = Math.min(level.getMaxY() - 10, groundY + 35.0);
+        PENDING_STRIKES.add(new PendingStrike(level, targetX, targetZ, spawnY, power, multiLayer, totalSkulls));
     }
 }
