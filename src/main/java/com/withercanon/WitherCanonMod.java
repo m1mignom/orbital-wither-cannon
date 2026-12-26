@@ -27,30 +27,50 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 
 public class WitherCanonMod implements ModInitializer {
+    private static final List<double[]> GRID_OFFSETS = buildSortedGridOffsets();
+
+    private static List<double[]> buildSortedGridOffsets() {
+        int side = 11;
+        double halfSpan = 1.25;
+        double step = (halfSpan * 2.0) / (side - 1);
+        List<double[]> list = new ArrayList<>();
+        for (int gx = 0; gx < side; gx++) {
+            for (int gz = 0; gz < side; gz++) {
+                double ox = -halfSpan + (gx * step);
+                double oz = -halfSpan + (gz * step);
+                list.add(new double[]{ox, oz});
+            }
+        }
+        list.sort(Comparator.comparingDouble(o -> (o[0] * o[0]) + (o[1] * o[1])));
+        return list;
+    }
+
     private static class PendingStrike {
         final ServerLevel level;
         final double targetX;
         final double targetZ;
         final double spawnY;
-        final int power;
         final boolean multiLayer;
+        final List<WitherSkull> spawnedSkulls = new ArrayList<>();
         int remainingSkulls;
         int spawnedCount;
+        double highestSkullY;
 
-        PendingStrike(ServerLevel level, double targetX, double targetZ, double spawnY, int power, boolean multiLayer, int totalSkulls) {
+        PendingStrike(ServerLevel level, double targetX, double targetZ, double spawnY, boolean multiLayer, int totalSkulls) {
             this.level = level;
             this.targetX = targetX;
             this.targetZ = targetZ;
             this.spawnY = spawnY;
-            this.power = power;
             this.multiLayer = multiLayer;
             this.remainingSkulls = totalSkulls;
             this.spawnedCount = 0;
+            this.highestSkullY = spawnY;
         }
     }
 
@@ -153,49 +173,49 @@ public class WitherCanonMod implements ModInitializer {
                 PendingStrike ps = it.next();
                 int batch = Math.min(140, ps.remainingSkulls);
                 int layers = ps.multiLayer ? 3 : 1;
-
-                // 2x2 Blöcke Gesamtfläche (von -0.9 bis +0.9) mit 1/4 Überlappung (0.225 Blöcke Schrittweite -> 9x9 = 81 Plätze pro Ebene)
-                int gridSide = 9;
-                double step = 0.225;
-                double halfSpan = ((gridSide - 1) * step) / 2.0;
+                int slotsPerPlane = GRID_OFFSETS.size();
 
                 for (int i = 0; i < batch; i++) {
                     int idx = ps.spawnedCount++;
                     int layer = idx % layers;
                     int cell = idx / layers;
 
-                    int gx = cell % gridSide;
-                    int gz = (cell / gridSide) % gridSide;
-                    // Wenn mehr Skulls als 81 pro Ebene vorhanden sind, leicht vertikal stapeln (mit 1/4 Überlappung)
-                    int subStack = cell / (gridSide * gridSide);
+                    int slotIdx = cell % slotsPerPlane;
+                    int subStack = cell / slotsPerPlane;
+                    double[] offset = GRID_OFFSETS.get(slotIdx);
 
-                    double sx = ps.targetX - halfSpan + (gx * step);
-                    double sz = ps.targetZ - halfSpan + (gz * step);
-                    double sy = Math.min(ps.level.getMaxY() - 5, ps.spawnY + (layer * 0.45) + (subStack * 0.24));
+                    double sx = ps.targetX + offset[0];
+                    double sz = ps.targetZ + offset[1];
+                    double sy = Math.min(ps.level.getMaxY() - 5, ps.spawnY + (layer * 0.45) + (subStack * 0.25));
+                    if (sy > ps.highestSkullY) {
+                        ps.highestSkullY = sy;
+                    }
 
                     WitherSkull skull = new WitherSkull(EntityType.WITHER_SKULL, ps.level);
                     skull.setPos(sx, sy, sz);
-                    skull.setXRot(90.0f);
-                    skull.setYRot(0.0f);
                     skull.setDeltaMovement(0.0, 0.0, 0.0);
+                    skull.setNoGravity(true);
                     skull.setDangerous(true);
                     ps.level.addFreshEntity(skull);
+                    ps.spawnedSkulls.add(skull);
                 }
 
                 ps.remainingSkulls -= batch;
 
                 if (ps.remainingSkulls <= 0) {
-                    // 4 TNT-Ladungen direkt über dem 2x2-Feld zünden das ganze Paket nach unten
-                    double tntY = Math.min(ps.level.getMaxY() - 2, ps.spawnY + (layers * 0.45) + 0.9);
-                    double[] offsets = {-0.5, 0.5};
-                    for (double ox : offsets) {
-                        for (double oz : offsets) {
-                            PrimedTnt tnt = new PrimedTnt(ps.level, ps.targetX + ox, tntY, ps.targetZ + oz, null);
-                            tnt.setFuse(2);
-                            tnt.setDeltaMovement(0.0, 0.0, 0.0);
-                            ps.level.addFreshEntity(tnt);
-                        }
+                    // Alle Skulls für den TNT-Boost freigeben
+                    for (WitherSkull skull : ps.spawnedSkulls) {
+                        skull.setNoGravity(false);
                     }
+
+                    // TNT exakt mittig fixieren (ohne zufälligen Minecraft-TNT-Sprung zur Seite!)
+                    double tntY = Math.min(ps.level.getMaxY() - 2, ps.highestSkullY + 1.6);
+                    PrimedTnt tnt = new PrimedTnt(ps.level, ps.targetX, tntY, ps.targetZ, null);
+                    tnt.setPos(ps.targetX, tntY, ps.targetZ);
+                    tnt.setDeltaMovement(0.0, 0.0, 0.0);
+                    tnt.setNoGravity(true);
+                    tnt.setFuse(1);
+                    ps.level.addFreshEntity(tnt);
                     it.remove();
                 }
             }
@@ -222,7 +242,7 @@ public class WitherCanonMod implements ModInitializer {
         int baseCount = 16 << shift;
         int totalSkulls = Math.min(480, multiLayer ? baseCount * 2 : baseCount);
 
-        double spawnY = Math.min(level.getMaxY() - 10, groundY + 100.0);
-        PENDING_STRIKES.add(new PendingStrike(level, targetX, targetZ, spawnY, power, multiLayer, totalSkulls));
+        double spawnY = Math.min(level.getMaxY() - 10, groundY + 25.0);
+        PENDING_STRIKES.add(new PendingStrike(level, targetX, targetZ, spawnY, multiLayer, totalSkulls));
     }
 }
